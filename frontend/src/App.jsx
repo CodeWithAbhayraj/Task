@@ -1,3 +1,4 @@
+
 import { useState, useEffect, useRef } from "react";
 import {
   LayoutDashboard,
@@ -15,53 +16,19 @@ import {
   AlertCircle,
   XCircle,
 } from "lucide-react";
-import "./App.css";
 
-const INITIAL_TASKS = [
-  {
-    id: 1,
-    title: "Learn React fundamentals",
-    description: "Understand components and hooks",
-    status: "Pending",
-    priority: "High",
-  },
-  {
-    id: 2,
-    title: "Build Task Manager UI",
-    description: "Create a clean dashboard",
-    status: "Completed",
-    priority: "Medium",
-  },
-  {
-    id: 3,
-    title: "Learn Node.js",
-    description: "Start learning backend development",
-    status: "Pending",
-    priority: "Low",
-  },
-];
+import {
+  getTasks,
+  createTask,
+  updateTask,
+  deleteTask,
+} from "./services/taskService";
+
+import "./App.css";
 
 const TITLE_MIN = 3;
 const TITLE_MAX = 60;
 const DESC_MAX = 200;
-
-function getSavedTasks() {
-  try {
-    const savedTasks = localStorage.getItem("taskflow-tasks");
-
-    if (savedTasks !== null) {
-      const parsedTasks = JSON.parse(savedTasks);
-
-      if (Array.isArray(parsedTasks)) {
-        return parsedTasks;
-      }
-    }
-  } catch (error) {
-    console.error("Could not load saved tasks:", error);
-  }
-
-  return INITIAL_TASKS;
-}
 
 /* ---------- Validation ---------- */
 function validateForm({ title, description }, tasks, editingTaskId) {
@@ -77,7 +44,7 @@ function validateForm({ title, description }, tasks, editingTaskId) {
   } else {
     const duplicate = tasks.some(
       (task) =>
-        task.id !== editingTaskId &&
+        task._id !== editingTaskId &&
         task.title.trim().toLowerCase() === trimmedTitle.toLowerCase()
     );
 
@@ -94,17 +61,24 @@ function validateForm({ title, description }, tasks, editingTaskId) {
 }
 
 function App() {
-  const [tasks, setTasks] = useState(getSavedTasks);
+  // Backend tasks
+  const [tasks, setTasks] = useState([]);
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("Medium");
+
   const [filter, setFilter] = useState("All");
   const [search, setSearch] = useState("");
   const [editingTaskId, setEditingTaskId] = useState(null);
   const [activePage, setActivePage] = useState("Dashboard");
 
-  // New: validation, loading and feedback state
-  const [touched, setTouched] = useState({ title: false, description: false });
+  // Loading and feedback states
+  const [touched, setTouched] = useState({
+    title: false,
+    description: false,
+  });
+
   const [submitted, setSubmitted] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -112,54 +86,88 @@ function App() {
 
   const titleInputRef = useRef(null);
   const toastTimerRef = useRef(null);
-  const saveTimerRef = useRef(null);
 
-  // Initial loading skeleton (short, so the UI never "pops" in)
+  /* ---------- Toast Notification ---------- */
+  function showToast(message, type = "success") {
+    clearTimeout(toastTimerRef.current);
+
+    setToast({
+      id: Date.now(),
+      message,
+      type,
+    });
+
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 3000);
+  }
+
+  /* ---------- GET All Tasks ---------- */
   useEffect(() => {
-    const timer = setTimeout(() => setIsLoading(false), 600);
-    return () => clearTimeout(timer);
+    const fetchTasks = async () => {
+      try {
+        setIsLoading(true);
+
+        const data = await getTasks();
+
+        setTasks(data.tasks || []);
+      } catch (error) {
+        console.error("Error fetching tasks:", error);
+        showToast("Unable to load tasks from server.", "error");
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    fetchTasks();
   }, []);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem("taskflow-tasks", JSON.stringify(tasks));
-    } catch (error) {
-      console.error("Could not save tasks:", error);
-    }
-  }, [tasks]);
-
-  // Clean up timers on unmount
+  // Clean up toast timer
   useEffect(() => {
     return () => {
       clearTimeout(toastTimerRef.current);
-      clearTimeout(saveTimerRef.current);
     };
   }, []);
 
-  function showToast(message, type = "success") {
-    clearTimeout(toastTimerRef.current);
-    setToast({ id: Date.now(), message, type });
-    toastTimerRef.current = setTimeout(() => setToast(null), 3000);
-  }
+  /* ---------- Task Statistics ---------- */
+  const completed = tasks.filter(
+    (task) => task.status === "Completed"
+  ).length;
 
-  const completed = tasks.filter((task) => task.status === "Completed").length;
   const pending = tasks.length - completed;
 
-  const errors = validateForm({ title, description }, tasks, editingTaskId);
-  const showTitleError = (touched.title || submitted) && errors.title;
-  const showDescError = (touched.description || submitted) && errors.description;
+  /* ---------- Form Validation ---------- */
+  const errors = validateForm(
+    { title, description },
+    tasks,
+    editingTaskId
+  );
 
+  const showTitleError =
+    (touched.title || submitted) && errors.title;
+
+  const showDescError =
+    (touched.description || submitted) && errors.description;
+
+  /* ---------- Reset Form ---------- */
   function resetForm() {
     setTitle("");
     setDescription("");
     setPriority("Medium");
     setEditingTaskId(null);
-    setTouched({ title: false, description: false });
+
+    setTouched({
+      title: false,
+      description: false,
+    });
+
     setSubmitted(false);
   }
 
-  function addTask(e) {
+  /* ---------- POST / PUT Task ---------- */
+  async function addTask(e) {
     e.preventDefault();
+
     if (isSaving) return;
 
     setSubmitted(true);
@@ -172,87 +180,136 @@ function App() {
 
     const trimmedTitle = title.trim();
     const trimmedDescription = description.trim();
+
     const wasEditing = editingTaskId !== null;
 
-    setIsSaving(true);
+    const taskData = {
+      title: trimmedTitle,
+      description: trimmedDescription,
+      priority,
+      status: wasEditing
+        ? tasks.find((task) => task._id === editingTaskId)?.status || "Pending"
+        : "Pending",
+    };
 
-    // Small delay gives the user visible "Saving..." feedback.
-    // Replace this with your real API call later.
-    saveTimerRef.current = setTimeout(() => {
+    try {
+      setIsSaving(true);
+
       if (wasEditing) {
+        // PUT API
+        const data = await updateTask(editingTaskId, taskData);
+
         setTasks((previousTasks) =>
           previousTasks.map((task) =>
-            task.id === editingTaskId
-              ? {
-                  ...task,
-                  title: trimmedTitle,
-                  description: trimmedDescription,
-                  priority,
-                }
-              : task
+            task._id === editingTaskId ? data.task : task
           )
         );
-      } else {
-        const newTask = {
-          id: Date.now(),
-          title: trimmedTitle,
-          description: trimmedDescription,
-          status: "Pending",
-          priority,
-        };
 
-        setTasks((previousTasks) => [newTask, ...previousTasks]);
+        showToast("Task updated successfully.");
+      } else {
+        // POST API
+        const data = await createTask(taskData);
+
+        setTasks((previousTasks) => [
+          data.task,
+          ...previousTasks,
+        ]);
+
+        showToast("Task added successfully.");
       }
 
       resetForm();
+    } catch (error) {
+      console.error("Error saving task:", error);
+      showToast(error.message || "Unable to save task.", "error");
+    } finally {
       setIsSaving(false);
-      showToast(wasEditing ? "Task updated successfully." : "Task added successfully.");
-    }, 450);
+    }
   }
+
+  /* ---------- Edit Task ---------- */
   function editTask(task) {
-    setEditingTaskId(task.id);
+    setEditingTaskId(task._id);
     setTitle(task.title);
     setDescription(task.description || "");
     setPriority(task.priority);
-    setTouched({ title: false, description: false });
+
+    setTouched({
+      title: false,
+      description: false,
+    });
+
     setSubmitted(false);
     setActivePage("Dashboard");
     setFilter("All");
+
     window.scrollTo({
       top: 0,
       behavior: "smooth",
     });
 
-    setTimeout(() => titleInputRef.current?.focus(), 300);
+    setTimeout(() => {
+      titleInputRef.current?.focus();
+    }, 300);
   }
-  function toggleTask(id) {
-    const target = tasks.find((task) => task.id === id);
-    const nowCompleted = target?.status !== "Completed";
 
-    setTasks((previousTasks) =>
-      previousTasks.map((task) =>
-        task.id === id
-          ? {
-              ...task,
-              status: task.status === "Completed" ? "Pending" : "Completed",
-            }
-          : task
-      )
-    );
+  /* ---------- Toggle Task Status ---------- */
+  async function toggleTask(id) {
+    const target = tasks.find((task) => task._id === id);
 
-    showToast(nowCompleted ? "Nice! Task completed." : "Task moved back to pending.");
-  }
-  function deleteTask(id) {
-    setTasks((previousTasks) =>
-      previousTasks.filter((task) => task.id !== id)
-    );
+    if (!target) return;
 
-    if (editingTaskId === id) {
-      resetForm();
+    const newStatus =
+      target.status === "Completed" ? "Pending" : "Completed";
+
+    try {
+      const taskData = {
+        title: target.title,
+        description: target.description || "",
+        priority: target.priority,
+        status: newStatus,
+      };
+
+      const data = await updateTask(id, taskData);
+
+      setTasks((previousTasks) =>
+        previousTasks.map((task) =>
+          task._id === id ? data.task : task
+        )
+      );
+
+      showToast(
+        newStatus === "Completed"
+          ? "Nice! Task completed."
+          : "Task moved back to pending."
+      );
+    } catch (error) {
+      console.error("Error updating task status:", error);
+      showToast("Unable to update task status.", "error");
     }
-
-    showToast("Task deleted.", "info");
   }
+
+  /* ---------- DELETE Task ---------- */
+  async function deleteTaskHandler(id) {
+    try {
+      await deleteTask(id);
+
+      setTasks((previousTasks) =>
+        previousTasks.filter((task) => task._id !== id)
+      );
+
+      if (editingTaskId === id) {
+        resetForm();
+      }
+
+      showToast("Task deleted.", "info");
+    } catch (error) {
+      console.error("Error deleting task:", error);
+      showToast("Unable to delete task.", "error");
+    }
+  }
+
+  /* ---------- Navigation ---------- */
   function navigateTo(page) {
     setActivePage(page);
     setSearch("");
@@ -265,8 +322,11 @@ function App() {
       setFilter("Completed");
     }
   }
+
+  /* ---------- Search and Filter ---------- */
   const filteredTasks = tasks.filter((task) => {
-    const matchesFilter = filter === "All" || task.status === filter;
+    const matchesFilter =
+      filter === "All" || task.status === filter;
 
     const searchText = search.trim().toLowerCase();
 
@@ -277,7 +337,7 @@ function App() {
     return matchesFilter && matchesSearch;
   });
 
-  /* ---------- Empty state content ---------- */
+  /* ---------- Empty State ---------- */
   function renderEmptyState() {
     let heading = "No tasks found";
     let text = "Add a task or change your search/filter.";
@@ -286,6 +346,7 @@ function App() {
     if (tasks.length === 0) {
       heading = "No tasks yet";
       text = "Add your first task to get started.";
+
       if (activePage !== "Completed") {
         action = (
           <button
@@ -301,6 +362,7 @@ function App() {
     } else if (search.trim()) {
       heading = "No matching tasks";
       text = `Nothing found for "${search.trim()}".`;
+
       action = (
         <button
           type="button"
@@ -328,6 +390,8 @@ function App() {
       </div>
     );
   }
+
+  /* ---------- UI ---------- */
   return (
     <div className="app-layout">
       <aside className="sidebar">
@@ -380,7 +444,11 @@ function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">MY WORKSPACE</p>
-            <h1>{activePage === "Dashboard" ? "My Dashboard" : activePage}</h1>
+            <h1>
+              {activePage === "Dashboard"
+                ? "My Dashboard"
+                : activePage}
+            </h1>
           </div>
 
           <div className="date-label">
@@ -392,9 +460,13 @@ function App() {
         {activePage === "Dashboard" && (
           <section className="welcome-section">
             <div>
-              <p className="welcome-tag">YOUR PRODUCTIVITY SPACE</p>
+              <p className="welcome-tag">
+                YOUR PRODUCTIVITY SPACE
+              </p>
               <h2>Make today count.</h2>
-              <p>Small steps every day lead to big results.</p>
+              <p>
+                Small steps every day lead to big results.
+              </p>
             </div>
 
             <div className="welcome-art">
@@ -410,7 +482,13 @@ function App() {
                 <ListTodo size={22} />
               </div>
               <p>Total Tasks</p>
-              <h3>{isLoading ? <span className="skeleton skeleton-num" /> : tasks.length}</h3>
+              <h3>
+                {isLoading ? (
+                  <span className="skeleton skeleton-num" />
+                ) : (
+                  tasks.length
+                )}
+              </h3>
               <span>All your tasks</span>
             </div>
 
@@ -419,7 +497,13 @@ function App() {
                 <Clock size={22} />
               </div>
               <p>Pending Tasks</p>
-              <h3>{isLoading ? <span className="skeleton skeleton-num" /> : pending}</h3>
+              <h3>
+                {isLoading ? (
+                  <span className="skeleton skeleton-num" />
+                ) : (
+                  pending
+                )}
+              </h3>
               <span>Waiting to be done</span>
             </div>
 
@@ -428,7 +512,13 @@ function App() {
                 <CheckCircle2 size={22} />
               </div>
               <p>Completed</p>
-              <h3>{isLoading ? <span className="skeleton skeleton-num" /> : completed}</h3>
+              <h3>
+                {isLoading ? (
+                  <span className="skeleton skeleton-num" />
+                ) : (
+                  completed
+                )}
+              </h3>
               <span>Great work!</span>
             </div>
           </section>
@@ -437,7 +527,12 @@ function App() {
         <section className="task-section">
           <div className="section-heading">
             <div>
-              <h2>{activePage === "Dashboard" ? "My Tasks" : activePage}</h2>
+              <h2>
+                {activePage === "Dashboard"
+                  ? "My Tasks"
+                  : activePage}
+              </h2>
+
               <p>
                 {activePage === "Completed"
                   ? "Tasks you have finished"
@@ -453,11 +548,23 @@ function App() {
           </div>
 
           {activePage !== "Completed" && (
-            <form className="add-task-form" onSubmit={addTask} noValidate>
+            <form
+              className="add-task-form"
+              onSubmit={addTask}
+              noValidate
+            >
               <div className="form-heading">
-                {editingTaskId !== null ? <Pencil size={19} /> : <Plus size={19} />}
+                {editingTaskId !== null ? (
+                  <Pencil size={19} />
+                ) : (
+                  <Plus size={19} />
+                )}
 
-                <h3>{editingTaskId !== null ? "Edit your task" : "Add a new task"}</h3>
+                <h3>
+                  {editingTaskId !== null
+                    ? "Edit your task"
+                    : "Add a new task"}
+                </h3>
               </div>
 
               <div className="field">
@@ -467,22 +574,35 @@ function App() {
                   placeholder="What do you need to do?"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  onBlur={() => setTouched((t) => ({ ...t, title: true }))}
+                  onBlur={() =>
+                    setTouched((t) => ({
+                      ...t,
+                      title: true,
+                    }))
+                  }
                   className={showTitleError ? "has-error" : ""}
                   aria-invalid={Boolean(showTitleError)}
-                  aria-describedby={showTitleError ? "title-error" : undefined}
+                  aria-describedby={
+                    showTitleError ? "title-error" : undefined
+                  }
                   maxLength={TITLE_MAX + 20}
                   disabled={isSaving}
                 />
+
                 <div className="field-meta">
                   {showTitleError ? (
-                    <p className="field-error" id="title-error" role="alert">
+                    <p
+                      className="field-error"
+                      id="title-error"
+                      role="alert"
+                    >
                       <AlertCircle size={14} />
                       {errors.title}
                     </p>
                   ) : (
                     <span />
                   )}
+
                   <span
                     className={`char-count ${
                       title.trim().length > TITLE_MAX ? "over" : ""
@@ -498,25 +618,40 @@ function App() {
                   placeholder="Add a description (optional)"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  onBlur={() => setTouched((t) => ({ ...t, description: true }))}
+                  onBlur={() =>
+                    setTouched((t) => ({
+                      ...t,
+                      description: true,
+                    }))
+                  }
                   className={showDescError ? "has-error" : ""}
                   aria-invalid={Boolean(showDescError)}
-                  aria-describedby={showDescError ? "desc-error" : undefined}
+                  aria-describedby={
+                    showDescError ? "desc-error" : undefined
+                  }
                   rows={2}
                   disabled={isSaving}
                 />
+
                 <div className="field-meta">
                   {showDescError ? (
-                    <p className="field-error" id="desc-error" role="alert">
+                    <p
+                      className="field-error"
+                      id="desc-error"
+                      role="alert"
+                    >
                       <AlertCircle size={14} />
                       {errors.description}
                     </p>
                   ) : (
                     <span />
                   )}
+
                   <span
                     className={`char-count ${
-                      description.trim().length > DESC_MAX ? "over" : ""
+                      description.trim().length > DESC_MAX
+                        ? "over"
+                        : ""
                     }`}
                   >
                     {description.trim().length}/{DESC_MAX}
@@ -548,7 +683,7 @@ function App() {
                       Cancel
                     </button>
                   )}
-                
+
                   <button
                     className="primary-button"
                     type="submit"
@@ -591,7 +726,11 @@ function App() {
                 {["All", "Pending", "Completed"].map((item) => (
                   <button
                     key={item}
-                    className={filter === item ? "filter active-filter" : "filter"}
+                    className={
+                      filter === item
+                        ? "filter active-filter"
+                        : "filter"
+                    }
                     onClick={() => setFilter(item)}
                     type="button"
                   >
@@ -605,12 +744,18 @@ function App() {
           <div className="task-list" aria-busy={isLoading}>
             {isLoading ? (
               [1, 2, 3].map((n) => (
-                <div className="task-card skeleton-card" key={n} aria-hidden="true">
+                <div
+                  className="task-card skeleton-card"
+                  key={n}
+                  aria-hidden="true"
+                >
                   <span className="skeleton skeleton-circle" />
+
                   <div className="task-info">
                     <span className="skeleton skeleton-line" />
                     <span className="skeleton skeleton-line short" />
                   </div>
+
                   <span className="skeleton skeleton-pill" />
                 </div>
               ))
@@ -618,14 +763,21 @@ function App() {
               renderEmptyState()
             ) : (
               filteredTasks.map((task) => (
-                <article className="task-card" key={task.id}>
+                <article
+                  className="task-card"
+                  key={task._id}
+                >
                   <button
                     className={`complete-button ${
-                      task.status === "Completed" ? "is-complete" : ""
+                      task.status === "Completed"
+                        ? "is-complete"
+                        : ""
                     }`}
-                    onClick={() => toggleTask(task.id)}
+                    onClick={() => toggleTask(task._id)}
                     aria-label={`Mark ${task.title} as ${
-                      task.status === "Completed" ? "pending" : "completed"
+                      task.status === "Completed"
+                        ? "pending"
+                        : "completed"
                     }`}
                     type="button"
                   >
@@ -639,23 +791,31 @@ function App() {
                   <div className="task-info">
                     <h3
                       className={
-                        task.status === "Completed" ? "completed-title" : ""
+                        task.status === "Completed"
+                          ? "completed-title"
+                          : ""
                       }
                     >
                       {task.title}
                     </h3>
 
-                    <p>{task.description || "No description"}</p>
+                    <p>
+                      {task.description || "No description"}
+                    </p>
                   </div>
 
                   <div className="task-badges">
-                    <span className={`priority-badge ${task.priority.toLowerCase()}`}>
+                    <span
+                      className={`priority-badge ${task.priority.toLowerCase()}`}
+                    >
                       {task.priority}
                     </span>
 
                     <span
                       className={`status-badge ${
-                        task.status === "Completed" ? "done" : "pending"
+                        task.status === "Completed"
+                          ? "done"
+                          : "pending"
                       }`}
                     >
                       {task.status}
@@ -674,7 +834,7 @@ function App() {
 
                     <button
                       className="delete-button"
-                      onClick={() => deleteTask(task.id)}
+                      onClick={() => deleteTaskHandler(task._id)}
                       aria-label={`Delete ${task.title}`}
                       type="button"
                     >
@@ -691,21 +851,39 @@ function App() {
           Made for better days <span>♥</span> Keep moving forward.
         </footer>
       </main>
-      {/* Toast feedback */}
-      <div className="toast-region" role="status" aria-live="polite">
+
+      {/* Toast Feedback */}
+      <div
+        className="toast-region"
+        role="status"
+        aria-live="polite"
+      >
         {toast && (
-          <div className={`toast toast-${toast.type}`} key={toast.id}>
-            {toast.type === "success" && <CheckCircle2 size={18} />}
-            {toast.type === "error" && <XCircle size={18} />}
-            {toast.type === "info" && <Trash2 size={18} />}
+          <div
+            className={`toast toast-${toast.type}`}
+            key={toast.id}
+          >
+            {toast.type === "success" && (
+              <CheckCircle2 size={18} />
+            )}
+
+            {toast.type === "error" && (
+              <XCircle size={18} />
+            )}
+
+            {toast.type === "info" && (
+              <Trash2 size={18} />
+            )}
+
             <span>{toast.message}</span>
+
             <button
               type="button"
               className="toast-close"
               onClick={() => setToast(null)}
               aria-label="Dismiss notification"
             >
-             <X size={15} />
+              <X size={15} />
             </button>
           </div>
         )}
@@ -713,5 +891,5 @@ function App() {
     </div>
   );
 }
-export default App;
 
+export default App;
